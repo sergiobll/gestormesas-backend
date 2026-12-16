@@ -36,7 +36,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="API GestorMesas Cloud v3",
-    version="3.0.0",
+    version="3.2.0",
     lifespan=lifespan,
     docs_url=None if IS_PROD else "/docs",
     redoc_url=None,
@@ -287,7 +287,7 @@ class ResenaCreate(BaseModel):
 @app.get("/health")
 def health():
     motor = "postgresql" if get_database_url() else "sqlite"
-    return {"status": "ok", "version": "3.0.0", "environment": ENVIRONMENT, "database": motor}
+    return {"status": "ok", "version": "3.2.0", "environment": ENVIRONMENT, "database": motor}
 
 
 # ----------------- AUTH -----------------
@@ -755,6 +755,51 @@ def crear_combinacion(
         conn.close()
 
 
+
+
+@app.delete("/comedores/{id_comedor}")
+def eliminar_comedor(
+    id_comedor: int,
+    user: CurrentUser = Depends(get_current_user),
+):
+    conn = get_connection()
+    try:
+        assert_comedor_owner(conn, id_comedor, user)
+        conn.execute("DELETE FROM comedor WHERE id_comedor = ?", (id_comedor,))
+        conn.commit()
+        return {"ok": True, "mensaje": "Comedor eliminado correctamente."}
+    finally:
+        conn.close()
+
+
+@app.delete("/combinaciones/{id_combinacion}")
+def eliminar_combinacion(
+    id_combinacion: int,
+    user: CurrentUser = Depends(get_current_user),
+):
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT cb.id_comedor, c.id_restaurante, r.id_propietario
+            FROM combinacion cb
+            JOIN comedor c ON cb.id_comedor = c.id_comedor
+            JOIN restaurante r ON c.id_restaurante = r.id_restaurante
+            WHERE cb.id_combinacion = ?
+            """,
+            (id_combinacion,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Combinacion no encontrada.")
+        if user.rol != "ADMIN" or int(row["id_propietario"]) != user.id_usuario:
+            raise HTTPException(status_code=403, detail="No tienes permiso sobre esta combinacion.")
+        conn.execute("DELETE FROM combinacion WHERE id_combinacion = ?", (id_combinacion,))
+        conn.commit()
+        return {"ok": True, "mensaje": "Combinacion eliminada correctamente."}
+    finally:
+        conn.close()
+
+
 @app.get("/restaurantes/{id_restaurante}/mesas")
 def listar_todas_las_mesas(
     id_restaurante: int,
@@ -1044,7 +1089,7 @@ def crear_reserva(
         if user.rol == "ADMIN":
             assert_restaurant_owner(conn, req.id_restaurante, user)
             id_usr = None
-            fijada = req.fijada_manualmente or (req.id_mesa_fija is not None)
+            fijada = req.fijada_manualmente
             id_mesa_fija = req.id_mesa_fija
             forzar = req.forzar_aforo
         else:

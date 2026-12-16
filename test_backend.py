@@ -111,5 +111,25 @@ class TestBackendV3(unittest.TestCase):
             )
 
 
+    def test_07_hora_pasada_hoy_rechazada(self):
+        hoy_str = datetime.now().strftime("%Y-%m-%d")
+        ahora_tarde = datetime.strptime(f"{hoy_str} 16:00", "%Y-%m-%d %H:%M")
+        res = asignar_reserva(
+            self.conn, 1, "Tarde", "600111222", hoy_str, "14:00", 4, ahora_dt=ahora_tarde
+        )
+        self.assertFalse(res["ok"])
+        self.assertIn("ya ha pasado", res["error"].lower())
+
+    def test_08_candado_solo_si_admin_lo_activa(self):
+        mesa_4a = self.conn.execute("SELECT id_mesa FROM mesa WHERE codigo = '4A'").fetchone()["id_mesa"]
+        r = asignar_reserva(
+            self.conn, 1, "SinCandado", "600", self.fecha_futura, "14:00",
+            num_comensales=4, id_mesa_fija=mesa_4a, fijada_manualmente=False, ahora_dt=self.ahora_ok
+        )
+        self.assertTrue(r["ok"])
+        row = self.conn.execute("SELECT fijada_manualmente FROM reserva WHERE id_reserva = ?", (r["id_reserva"],)).fetchone()
+        self.assertEqual(int(row["fijada_manualmente"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

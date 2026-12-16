@@ -98,9 +98,17 @@ def asignar_reserva(
     except ValueError:
         return {"ok": False, "error": "Formato de fecha invalido. Usa YYYY-MM-DD."}
 
-    hoy_ref = ahora_dt.date() if ahora_dt else date.today()
+    if ahora_dt is None:
+        ahora_dt = datetime.now()
+    hoy_ref = ahora_dt.date()
     if not permitir_fecha_pasada and fecha_obj < hoy_ref:
         return {"ok": False, "error": "No se pueden crear reservas en fechas pasadas."}
+    try:
+        dt_reserva_check = datetime.strptime(f"{fecha} {hora_inicio}", "%Y-%m-%d %H:%M")
+        if not permitir_fecha_pasada and fecha_obj == hoy_ref and dt_reserva_check <= ahora_dt:
+            return {"ok": False, "error": f"La hora {hora_inicio} ya ha pasado para hoy. Elige otra hora o mañana."}
+    except ValueError:
+        return {"ok": False, "error": "Formato de hora invalido."}
 
     rest = conn.execute(
         "SELECT * FROM restaurante WHERE id_restaurante = ?", (id_restaurante,)
@@ -147,12 +155,12 @@ def asignar_reserva(
                 (id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
                  num_comensales, necesita_carro, necesita_trona, necesita_movilidad_reducida,
                  fijada_manualmente, aforo_forzado, notas)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
                     num_comensales, int(necesita_carro), int(necesita_trona), int(necesita_movilidad_reducida),
-                    int(excede), notas,
+                    int(fijada_manualmente), int(excede), notas,
                 ),
                 "id_reserva",
             )
