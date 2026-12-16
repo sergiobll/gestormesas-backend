@@ -5,10 +5,11 @@
 CREATE TABLE IF NOT EXISTS usuario (
     id_usuario SERIAL PRIMARY KEY,
     nombre TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
+    email TEXT NOT NULL,
     telefono TEXT NOT NULL,
     password_hash TEXT NOT NULL,
-    rol TEXT NOT NULL CHECK (rol IN ('ADMIN', 'CLIENTE'))
+    rol TEXT NOT NULL CHECK (rol IN ('ADMIN', 'CLIENTE')),
+    CONSTRAINT usuario_email_rol_key UNIQUE (email, rol)
 );
 
 CREATE TABLE IF NOT EXISTS restaurante (

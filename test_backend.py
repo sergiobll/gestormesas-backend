@@ -89,5 +89,27 @@ class TestBackendV3(unittest.TestCase):
         self.assertEqual(float(row["media"]), 0.0)
 
 
+    def test_06_mismo_correo_admin_y_cliente(self):
+        email = "compartido@test.es"
+        id_a = self.conn.insert_returning_id(
+            "INSERT INTO usuario (nombre, email, telefono, password_hash, rol) VALUES (?, ?, ?, ?, ?)",
+            ("Sergio Admin", email, "600111222", hash_password("ClaveAdmin1"), "ADMIN"),
+            "id_usuario",
+        )
+        id_c = self.conn.insert_returning_id(
+            "INSERT INTO usuario (nombre, email, telefono, password_hash, rol) VALUES (?, ?, ?, ?, ?)",
+            ("Sergio Cliente", email, "600111222", hash_password("ClaveCli1"), "CLIENTE"),
+            "id_usuario",
+        )
+        self.assertNotEqual(id_a, id_c)
+        # Intentar duplicar mismo email + mismo rol debe fallar
+        with self.assertRaises(Exception):
+            self.conn.insert_returning_id(
+                "INSERT INTO usuario (nombre, email, telefono, password_hash, rol) VALUES (?, ?, ?, ?, ?)",
+                ("Duplicado", email, "600111222", hash_password("OtraClave"), "CLIENTE"),
+                "id_usuario",
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

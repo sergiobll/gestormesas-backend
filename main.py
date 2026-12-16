@@ -183,6 +183,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=150)
     password: str = Field(..., min_length=1, max_length=128)
+    rol: Optional[str] = Field(default=None)
 
 
 class EscaparateUpdate(BaseModel):
@@ -296,10 +297,10 @@ def register(req: RegisterRequest):
     conn = get_connection()
     try:
         existe = conn.execute(
-            "SELECT id_usuario FROM usuario WHERE email = ?", (req.email,)
+            "SELECT id_usuario FROM usuario WHERE email = ? AND rol = ?", (req.email, req.rol)
         ).fetchone()
         if existe:
-            raise HTTPException(status_code=400, detail="Ese correo electronico ya esta registrado.")
+            raise HTTPException(status_code=400, detail="Ese correo electrónico ya está registrado en esta aplicación.")
 
         id_usuario = conn.insert_returning_id(
             "INSERT INTO usuario (nombre, email, telefono, password_hash, rol) VALUES (?, ?, ?, ?, ?)",
@@ -350,11 +351,22 @@ def register(req: RegisterRequest):
 def login(req: LoginRequest):
     conn = get_connection()
     try:
-        user = conn.execute(
-            "SELECT * FROM usuario WHERE email = ?", (req.email.strip().lower(),)
-        ).fetchone()
-        if not user or not verify_password(req.password, user["password_hash"]):
-            raise HTTPException(status_code=401, detail="Correo o contrasena incorrectos.")
+        email_norm = req.email.strip().lower()
+        rol_norm = req.rol.strip().upper() if req.rol else None
+        if rol_norm in ("ADMIN", "CLIENTE"):
+            user = conn.execute(
+                "SELECT * FROM usuario WHERE email = ? AND rol = ?",
+                (email_norm, rol_norm),
+            ).fetchone()
+            if not user or not verify_password(req.password, user["password_hash"]):
+                raise HTTPException(status_code=401, detail="Correo o contraseña incorrectos.")
+        else:
+            candidatos = conn.execute(
+                "SELECT * FROM usuario WHERE email = ?", (email_norm,)
+            ).fetchall()
+            user = next((u for u in candidatos if verify_password(req.password, u["password_hash"])), None)
+            if not user:
+                raise HTTPException(status_code=401, detail="Correo o contraseña incorrectos.")
 
         id_restaurante = None
         if user["rol"] == "ADMIN":

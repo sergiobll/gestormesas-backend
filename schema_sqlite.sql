@@ -3,10 +3,11 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS usuario (
     id_usuario INTEGER PRIMARY KEY AUTOINCREMENT,
     nombre TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
+    email TEXT NOT NULL,
     telefono TEXT NOT NULL,
     password_hash TEXT NOT NULL,
-    rol TEXT NOT NULL CHECK (rol IN ('ADMIN', 'CLIENTE'))
+    rol TEXT NOT NULL CHECK (rol IN ('ADMIN', 'CLIENTE')),
+    UNIQUE (email, rol)
 );
 
 CREATE TABLE IF NOT EXISTS restaurante (

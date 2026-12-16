@@ -31,3 +31,14 @@ ALTER TABLE restaurante_media ENABLE ROW LEVEL SECURITY;
 UPDATE restaurante
 SET aviso_reserva = 'Según disponibilidad, tu mesa podría ubicarse en nuestra terraza (espacio cubierto y climatizado).'
 WHERE LOWER(nombre) LIKE '%cerrato%' AND (aviso_reserva IS NULL OR aviso_reserva = '');
+
+-- Permitir el mismo email una vez como ADMIN y otra vez como CLIENTE
+ALTER TABLE usuario DROP CONSTRAINT IF EXISTS usuario_email_key;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'usuario_email_rol_key'
+    ) THEN
+        ALTER TABLE usuario ADD CONSTRAINT usuario_email_rol_key UNIQUE (email, rol);
+    END IF;
+END $$;
