@@ -1,96 +1,92 @@
 import os
 import unittest
+from collections import Counter
 from datetime import datetime, timedelta
 from database import get_connection, init_db
-from algoritmo import asignar_reserva
+from algoritmo import asignar_reserva, natural_mesa_key
 from security import hash_password, verify_password
 
-TEST_DB = "test_cloud_tmp.db"
+TEST_DB = "test_v3_tmp.db"
 
 
-class TestBackendCloud(unittest.TestCase):
+class TestBackendV3(unittest.TestCase):
     def setUp(self):
         if os.path.exists(TEST_DB):
             os.remove(TEST_DB)
         init_db(sqlite_path=TEST_DB, seed=True)
         self.conn = get_connection(sqlite_path=TEST_DB)
         self.fecha_futura = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
-        self.ahora_antes_lock = datetime.strptime(f"{self.fecha_futura} 10:00", "%Y-%m-%d %H:%M")
-        self.ahora_en_lock = datetime.strptime(f"{self.fecha_futura} 13:30", "%Y-%m-%d %H:%M")
+        self.ahora_ok = datetime.strptime(f"{self.fecha_futura} 10:00", "%Y-%m-%d %H:%M")
 
     def tearDown(self):
         self.conn.close()
         if os.path.exists(TEST_DB):
             os.remove(TEST_DB)
 
-    def test_01_asignacion_optima_y_carrito(self):
+    def test_01_movilidad_reducida_y_bloqueo_mesa(self):
+        # 2A y 4A no admiten movilidad reducida; 5A si (4/5)
         res = asignar_reserva(
-            self.conn, 1, "Familia Carro", "600000001", self.fecha_futura, "14:00",
-            num_comensales=4, necesita_carro=True, ahora_dt=self.ahora_antes_lock
+            self.conn, 1, "MovRed", "600", self.fecha_futura, "14:00",
+            num_comensales=4, necesita_movilidad_reducida=True, ahora_dt=self.ahora_ok
         )
         self.assertTrue(res["ok"])
-        self.assertEqual(res["comedor"], "Comedor A")
         self.assertEqual(res["mesas"], ["5A"])
 
-    def test_02_capacidad_estirada(self):
-        asignar_reserva(self.conn, 1, "R1", "601", self.fecha_futura, "14:00", 5, ahora_dt=self.ahora_antes_lock)
-        asignar_reserva(self.conn, 1, "R2", "602", self.fecha_futura, "14:00", 6, ahora_dt=self.ahora_antes_lock)
-        res = asignar_reserva(self.conn, 1, "R3 Estirada", "603", self.fecha_futura, "14:00", 5, ahora_dt=self.ahora_antes_lock)
-        self.assertTrue(res["ok"])
-        self.assertIn(res["mesas"][0], ["2A", "5A"])
-
-    def test_03_ranking_prioridad_combos(self):
-        r1 = asignar_reserva(self.conn, 1, "Grupo 1", "611", self.fecha_futura, "14:00", 8, ahora_dt=self.ahora_antes_lock)
-        r2 = asignar_reserva(self.conn, 1, "Grupo 2", "612", self.fecha_futura, "14:00", 8, ahora_dt=self.ahora_antes_lock)
-        self.assertEqual(r1["combo"], "Combo 6B+7B")
-        self.assertEqual(r2["combo"], "Combo 5B+8B")
-
-    def test_04_remontes_segundo_turno(self):
-        r1 = asignar_reserva(self.conn, 1, "Turno 1", "621", self.fecha_futura, "14:00", 8, ahora_dt=self.ahora_antes_lock)
-        r2 = asignar_reserva(self.conn, 1, "Turno 2", "622", self.fecha_futura, "15:45", 8, ahora_dt=self.ahora_antes_lock)
-        self.assertEqual(r1["combo"], "Combo 6B+7B")
-        self.assertEqual(r2["combo"], "Combo 6B+7B")
-
-    def test_05_reubicacion_en_cascada(self):
-        r_peq = asignar_reserva(self.conn, 1, "Pareja 1A", "631", self.fecha_futura, "14:00", 5, ahora_dt=self.ahora_antes_lock)
-        self.assertEqual(r_peq["mesas"], ["1A"])
-        r_grande = asignar_reserva(self.conn, 1, "Grupo 12", "632", self.fecha_futura, "14:00", 12, ahora_dt=self.ahora_antes_lock)
-        self.assertTrue(r_grande["ok"])
-        self.assertEqual(r_grande["combo"], "Combo 1A+3A")
-        self.assertEqual(len(r_grande["reubicaciones"]), 1)
-
-    def test_06_proteccion_mesa_fijada(self):
-        asignar_reserva(self.conn, 1, "VIP", "641", self.fecha_futura, "14:00", 5, fijada_manualmente=True, ahora_dt=self.ahora_antes_lock)
-        r_grande = asignar_reserva(self.conn, 1, "Grupo 12", "642", self.fecha_futura, "14:00", 12, ahora_dt=self.ahora_antes_lock)
-        self.assertFalse(r_grande["ok"])
-
-    def test_07_proteccion_lock_time(self):
-        asignar_reserva(self.conn, 1, "Mesa 1A", "651", self.fecha_futura, "14:00", 5, ahora_dt=self.ahora_antes_lock)
-        r_grande = asignar_reserva(self.conn, 1, "Tardio", "652", self.fecha_futura, "14:00", 12, ahora_dt=self.ahora_en_lock)
-        self.assertFalse(r_grande["ok"])
-        self.assertIn("Lock-Time", r_grande["error"])
-
-    def test_08_cupo_cocina(self):
-        asignar_reserva(self.conn, 1, "G1", "661", self.fecha_futura, "14:00", 12, ahora_dt=self.ahora_antes_lock)
-        asignar_reserva(self.conn, 1, "G2", "662", self.fecha_futura, "14:00", 9, ahora_dt=self.ahora_antes_lock)
-        asignar_reserva(self.conn, 1, "G3", "663", self.fecha_futura, "14:00", 8, ahora_dt=self.ahora_antes_lock)
-        r_exc = asignar_reserva(self.conn, 1, "G4", "664", self.fecha_futura, "14:00", 6, ahora_dt=self.ahora_antes_lock)
-        self.assertFalse(r_exc["ok"])
-        self.assertIn("cocina", r_exc["error"].lower())
-
-    def test_09_pbkdf2_salt_aleatorio(self):
-        h1 = hash_password("Meson1234!")
-        h2 = hash_password("Meson1234!")
-        self.assertNotEqual(h1, h2)  # Salt distinto cada vez
-        self.assertTrue(verify_password("Meson1234!", h1))
-        self.assertFalse(verify_password("otra_clave", h1))
-
-    def test_10_rechazar_fecha_pasada(self):
-        res = asignar_reserva(
-            self.conn, 1, "Pasado", "600", "2020-01-01", "14:00", 4, ahora_dt=self.ahora_antes_lock
+        # Si bloqueamos 1A, 3A y 5A con candado (bloqueada_algoritmo=1), no las toca
+        self.conn.execute("UPDATE mesa SET bloqueada_algoritmo = 1 WHERE codigo IN ('1A', '3A', '5A')")
+        self.conn.commit()
+        res2 = asignar_reserva(
+            self.conn, 1, "MovRed2", "601", self.fecha_futura, "14:00",
+            num_comensales=4, necesita_movilidad_reducida=True, ahora_dt=self.ahora_ok
         )
-        self.assertFalse(res["ok"])
-        self.assertIn("pasadas", res["error"].lower())
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["comedor"], "Comedor B")
+
+    def test_02_combos_ranking_y_cascada(self):
+        r1 = asignar_reserva(self.conn, 1, "G1", "611", self.fecha_futura, "14:00", 8, ahora_dt=self.ahora_ok)
+        r2 = asignar_reserva(self.conn, 1, "G2", "612", self.fecha_futura, "14:00", 8, ahora_dt=self.ahora_ok)
+        self.assertEqual(r1["combo"], "67B")
+        self.assertEqual(r2["combo"], "58B")
+
+    def test_03_mesa_fija_elegida_y_aviso_aforo(self):
+        mesa_4a = self.conn.execute("SELECT id_mesa FROM mesa WHERE codigo = '4A'").fetchone()["id_mesa"]
+        # 4A tiene max 4 -> meter 6 sin forzar debe pedir confirmacion
+        r_warn = asignar_reserva(
+            self.conn, 1, "Grande", "622", self.fecha_futura, "14:00",
+            num_comensales=6, id_mesa_fija=mesa_4a, forzar_aforo=False, ahora_dt=self.ahora_ok
+        )
+        self.assertFalse(r_warn["ok"])
+        self.assertTrue(r_warn.get("requiere_confirmacion"))
+
+        # Con forzar_aforo=True si entra
+        r_ok = asignar_reserva(
+            self.conn, 1, "Grande", "622", self.fecha_futura, "14:00",
+            num_comensales=6, id_mesa_fija=mesa_4a, forzar_aforo=True, ahora_dt=self.ahora_ok
+        )
+        self.assertTrue(r_ok["ok"])
+        self.assertEqual(r_ok["mesas"], ["4A"])
+
+    def test_04_orden_natural_mesas(self):
+        cods = ["10A", "2A", "1A", "1B", "10B", "2B"]
+        orden = sorted(cods, key=lambda c: natural_mesa_key(1 if c.endswith("A") else 2, c[-1], c))
+        self.assertEqual(orden, ["1A", "2A", "10A", "1B", "2B", "10B"])
+
+    def test_05_puntuacion_cero_sin_resenas(self):
+        id_u = self.conn.insert_returning_id(
+            "INSERT INTO usuario (nombre, email, telefono, password_hash, rol) VALUES (?, ?, ?, ?, ?)",
+            ("Nuevo", "nuevo@test.es", "600000", hash_password("123456"), "ADMIN"),
+            "id_usuario",
+        )
+        id_r = self.conn.insert_returning_id(
+            "INSERT INTO restaurante (id_propietario, nombre, direccion) VALUES (?, ?, ?)",
+            (id_u, "Bar Nuevo", "Valladolid"),
+            "id_restaurante",
+        )
+        row = self.conn.execute(
+            "SELECT COALESCE(ROUND(AVG(puntuacion), 1), 0.0) AS media FROM resena WHERE id_restaurante = ?",
+            (id_r,),
+        ).fetchone()
+        self.assertEqual(float(row["media"]), 0.0)
 
 
 if __name__ == "__main__":

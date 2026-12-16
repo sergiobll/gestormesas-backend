@@ -12,7 +12,7 @@ except ImportError:
 
 PBKDF2_ITERATIONS = 260_000
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRE_HOURS = 24 * 7  # 7 dias para sesiones comodas en movil
+JWT_EXPIRE_HOURS = 24 * 7
 
 _DEV_FALLBACK_SECRET = "dev_only_local_secret_change_in_render_env_vars_32chars"
 
@@ -30,7 +30,6 @@ def get_jwt_secret() -> str:
 
 
 def hash_password(password: str) -> str:
-    """Hash seguro con PBKDF2-HMAC-SHA256 y salt aleatorio por usuario."""
     salt = secrets.token_hex(16)
     dk = hashlib.pbkdf2_hmac(
         "sha256",
@@ -42,7 +41,6 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """Verifica la contrasena en tiempo constante evitando ataques de temporizacion."""
     try:
         scheme, iter_str, salt, expected_hex = stored_hash.split("$")
         if scheme != "pbkdf2_sha256":
@@ -65,7 +63,7 @@ def create_access_token(
     id_restaurante: Optional[int] = None,
 ) -> str:
     if jwt is None:
-        raise RuntimeError("PyJWT no esta instalado. Ejecuta: pip install PyJWT")
+        raise RuntimeError("PyJWT no esta instalado.")
     now = datetime.now(timezone.utc)
     payload: Dict[str, Any] = {
         "sub": str(id_usuario),

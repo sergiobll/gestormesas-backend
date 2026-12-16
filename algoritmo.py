@@ -1,9 +1,18 @@
+import re
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from database import DBConnection
 
 FRANJAS_ESTANDAR = ["13:30", "14:00", "14:15", "14:30", "15:00", "15:15", "15:30"]
+
+
+def natural_mesa_key(comedor_prioridad: int, comedor_nombre: str, codigo: str) -> Tuple:
+    """Ordena mesas por comedor y orden natural numerico: 1A, 2A... 10A, 1B..."""
+    m = re.match(r"^(\d+)(.*)$", codigo.strip())
+    if m:
+        return (comedor_prioridad, comedor_nombre.lower(), 0, int(m.group(1)), m.group(2).lower())
+    return (comedor_prioridad, comedor_nombre.lower(), 1, 0, codigo.lower())
 
 
 def parse_minutos(hora_str: str) -> int:
@@ -44,6 +53,23 @@ def _mesas_ocupadas_y_carga_sala(reservas_dia, comedor_row, hora_inicio: str, du
     return ocupadas, total_sala_hora
 
 
+def _mesa_es_valida_algoritmo(m, num_comensales: int, carro: bool, trona: bool, mov_reducida: bool) -> bool:
+    if int(m["capacidad_maxima"]) <= 0:
+        return False  # Mesa sin configurar (0 personas)
+    if int(m.get("bloqueada_algoritmo", 0)):
+        return False  # Mesa con candado fijado por el admin
+    if carro and not int(m["admite_carro"]):
+        return False
+    if trona and not int(m["admite_trona"]):
+        return False
+    if mov_reducida and not int(m.get("admite_movilidad_reducida", 1)):
+        return False
+    cap_min = int(m.get("capacidad_minima", 0))
+    if cap_min > 0 and num_comensales < cap_min:
+        return False
+    return int(m["capacidad_maxima"]) >= num_comensales
+
+
 def asignar_reserva(
     conn: DBConnection,
     id_restaurante: int,
@@ -54,20 +80,19 @@ def asignar_reserva(
     num_comensales: int,
     necesita_carro: bool = False,
     necesita_trona: bool = False,
+    necesita_movilidad_reducida: bool = False,
     fijada_manualmente: bool = False,
     notas: str = "",
     id_usuario: Optional[int] = None,
+    id_mesa_fija: Optional[int] = None,
+    forzar_aforo: bool = False,
     ahora_dt: Optional[datetime] = None,
     simular: bool = False,
     permitir_fecha_pasada: bool = False,
 ) -> Dict[str, Any]:
-    """
-    Motor de asignacion inteligente en 4 fases con bloqueo transaccional por restaurante.
-    """
     if not simular:
         conn.lock_restaurant_tx(id_restaurante)
 
-    # Validar formato de fecha y evitar reservas en dias ya pasados
     try:
         fecha_obj = datetime.strptime(fecha, "%Y-%m-%d").date()
     except ValueError:
@@ -82,8 +107,72 @@ def asignar_reserva(
     ).fetchone()
     if not rest:
         return {"ok": False, "error": "Restaurante no encontrado."}
+    rest = dict(rest)
 
-    # FASE 1: Cupo maximo de cocina en esa franja
+    # MODO MESA FIJA ELEGIDA POR EL ADMIN (desplegable de mesas o boton Reservar mesa en Mapa 2D)
+    if id_mesa_fija is not None:
+        mesa_row = conn.execute(
+            """
+            SELECT m.*, c.nombre AS nombre_comedor, c.id_restaurante, c.permite_remontes
+            FROM mesa m
+            JOIN comedor c ON m.id_comedor = c.id_comedor
+            WHERE m.id_mesa = ?
+            """,
+            (id_mesa_fija,),
+        ).fetchone()
+        if not mesa_row or int(mesa_row["id_restaurante"]) != id_restaurante:
+            return {"ok": False, "error": "La mesa seleccionada no pertenece a este restaurante."}
+
+        # Comprobar solapamiento en esa mesa
+        reservas_dia = _cargar_reservas_dia(conn, id_restaurante, fecha)
+        for r_ex in reservas_dia:
+            if int(r_ex["id_mesa"]) == id_mesa_fija:
+                if horas_solapan(r_ex["hora_inicio"], hora_inicio, rest["minutos_duracion_turno"], bool(mesa_row["permite_remontes"])):
+                    return {"ok": False, "error": f"La mesa {mesa_row['codigo']} ya esta ocupada a las {r_ex['hora_inicio']}."}
+
+        cap_max = int(mesa_row["capacidad_maxima"])
+        excede = cap_max > 0 and num_comensales > cap_max
+        if excede and not forzar_aforo:
+            return {
+                "ok": False,
+                "requiere_confirmacion": True,
+                "error": f"La mesa {mesa_row['codigo']} tiene capacidad maxima de {cap_max} personas y estas asignando {num_comensales}. ¿Forzar aforo?",
+            }
+
+        id_res = None
+        if not simular:
+            id_res = conn.insert_returning_id(
+                """
+                INSERT INTO reserva
+                (id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
+                 num_comensales, necesita_carro, necesita_trona, necesita_movilidad_reducida,
+                 fijada_manualmente, aforo_forzado, notas)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
+                    num_comensales, int(necesita_carro), int(necesita_trona), int(necesita_movilidad_reducida),
+                    int(excede), notas,
+                ),
+                "id_reserva",
+            )
+            conn.execute(
+                "INSERT INTO reserva_mesa (id_reserva, id_mesa) VALUES (?, ?)",
+                (id_res, id_mesa_fija),
+            )
+            conn.commit()
+        return {
+            "ok": True,
+            "id_reserva": id_res,
+            "comedor": mesa_row["nombre_comedor"],
+            "mesas": [mesa_row["codigo"]],
+            "es_combo": False,
+            "combo": None,
+            "reubicaciones": [],
+            "aviso": rest.get("aviso_reserva") or None,
+        }
+
+    # FASE 1: Cupo maximo de cocina
     cocina_actual = int(
         conn.execute(
             """
@@ -94,14 +183,12 @@ def asignar_reserva(
             (id_restaurante, fecha, hora_inicio),
         ).fetchone()["total"]
     )
-
     if cocina_actual + num_comensales > rest["max_comensales_cocina"]:
         return {
             "ok": False,
             "error": f"Cupo maximo de cocina alcanzado a las {hora_inicio} ({cocina_actual}/{rest['max_comensales_cocina']}).",
         }
 
-    # Lock-Time
     if ahora_dt is None:
         ahora_dt = datetime.now()
     try:
@@ -114,6 +201,9 @@ def asignar_reserva(
         "SELECT * FROM comedor WHERE id_restaurante = ? ORDER BY orden_prioridad ASC",
         (id_restaurante,),
     ).fetchall()
+    if not comedores:
+        return {"ok": False, "error": "Este restaurante aun no tiene comedores ni mesas configuradas."}
+
     reservas_dia = _cargar_reservas_dia(conn, id_restaurante, fecha)
 
     # FASE 2: Mesa individual optima o estirada
@@ -130,17 +220,16 @@ def asignar_reserva(
         ).fetchall()
         candidatas = []
         for m in mesas:
-            if m["id_mesa"] in ocupadas:
+            m_dict = dict(m)
+            if m_dict["id_mesa"] in ocupadas:
                 continue
-            if necesita_carro and not m["admite_carro"]:
+            if not _mesa_es_valida_algoritmo(m_dict, num_comensales, necesita_carro, necesita_trona, necesita_movilidad_reducida):
                 continue
-            if necesita_trona and not m["admite_trona"]:
-                continue
-            if m["capacidad_maxima"] >= num_comensales:
-                usa_estirada = 0 if m["capacidad_base"] >= num_comensales else 1
-                capacidad_ref = m["capacidad_base"] if usa_estirada == 0 else m["capacidad_maxima"]
-                desperdicio = capacidad_ref - num_comensales
-                candidatas.append((usa_estirada, desperdicio, m, com))
+            cap_base = int(m_dict["capacidad_base"]) or int(m_dict["capacidad_maxima"])
+            usa_estirada = 0 if cap_base >= num_comensales else 1
+            capacidad_ref = cap_base if usa_estirada == 0 else int(m_dict["capacidad_maxima"])
+            desperdicio = capacidad_ref - num_comensales
+            candidatas.append((usa_estirada, desperdicio, m_dict, com))
         if candidatas:
             candidatas.sort(key=lambda item: (item[0], item[1]))
             mejor_individual = candidatas[0]
@@ -154,12 +243,14 @@ def asignar_reserva(
                 """
                 INSERT INTO reserva
                 (id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
-                 num_comensales, necesita_carro, necesita_trona, fijada_manualmente, notas)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 num_comensales, necesita_carro, necesita_trona, necesita_movilidad_reducida,
+                 fijada_manualmente, notas)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
-                    num_comensales, int(necesita_carro), int(necesita_trona), int(fijada_manualmente), notas,
+                    num_comensales, int(necesita_carro), int(necesita_trona), int(necesita_movilidad_reducida),
+                    int(fijada_manualmente), notas,
                 ),
                 "id_reserva",
             )
@@ -168,6 +259,7 @@ def asignar_reserva(
                 (id_res, mesa_sel["id_mesa"]),
             )
             conn.commit()
+        aviso_final = com_sel["texto_aviso"] if com_sel["requiere_aviso"] else (rest.get("aviso_reserva") or None)
         return {
             "ok": True,
             "id_reserva": id_res,
@@ -176,10 +268,10 @@ def asignar_reserva(
             "es_combo": False,
             "combo": None,
             "reubicaciones": [],
-            "aviso": com_sel["texto_aviso"] if com_sel["requiere_aviso"] else None,
+            "aviso": aviso_final or None,
         }
 
-    # FASE 3: Combos globales respetando ajuste y ranking de prioridad
+    # FASE 3: Combos globales por ajuste y ranking de prioridad
     combos_candidatos = []
     for com in comedores:
         ocupadas, total_sala_hora = _mesas_ocupadas_y_carga_sala(
@@ -194,25 +286,32 @@ def asignar_reserva(
         ).fetchall()
 
         for combo in combos:
-            mesas_combo = conn.execute(
+            c_dict = dict(combo)
+            if int(c_dict.get("capacidad_minima", 0)) > num_comensales:
+                continue
+            mesas_combo = [dict(x) for x in conn.execute(
                 """
                 SELECT m.* FROM mesa m
                 JOIN combinacion_mesa cm ON m.id_mesa = cm.id_mesa
                 WHERE cm.id_combinacion = ?
                 """,
-                (combo["id_combinacion"],),
-            ).fetchall()
+                (c_dict["id_combinacion"],),
+            ).fetchall()]
             if not mesas_combo:
                 continue
-            if necesita_carro and not any(m["admite_carro"] for m in mesas_combo):
+            if any(int(m.get("bloqueada_algoritmo", 0)) for m in mesas_combo):
                 continue
-            if necesita_trona and not any(m["admite_trona"] for m in mesas_combo):
+            if necesita_carro and not any(int(m["admite_carro"]) for m in mesas_combo):
+                continue
+            if necesita_trona and not any(int(m["admite_trona"]) for m in mesas_combo):
+                continue
+            if necesita_movilidad_reducida and not any(int(m.get("admite_movilidad_reducida", 1)) for m in mesas_combo):
                 continue
             if all(m["id_mesa"] not in ocupadas for m in mesas_combo):
-                desperdicio = combo["capacidad_resultante"] - num_comensales
+                desperdicio = int(c_dict["capacidad_resultante"]) - num_comensales
                 sobredimensionado = 1 if desperdicio > 2 else 0
                 combos_candidatos.append(
-                    (sobredimensionado, combo["orden_prioridad"], desperdicio, com["orden_prioridad"], com, combo, mesas_combo)
+                    (sobredimensionado, int(c_dict["orden_prioridad"]), desperdicio, int(com["orden_prioridad"]), com, c_dict, mesas_combo)
                 )
 
     if combos_candidatos:
@@ -224,12 +323,14 @@ def asignar_reserva(
                 """
                 INSERT INTO reserva
                 (id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
-                 num_comensales, necesita_carro, necesita_trona, fijada_manualmente, notas)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 num_comensales, necesita_carro, necesita_trona, necesita_movilidad_reducida,
+                 fijada_manualmente, notas)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
-                    num_comensales, int(necesita_carro), int(necesita_trona), int(fijada_manualmente), notas,
+                    num_comensales, int(necesita_carro), int(necesita_trona), int(necesita_movilidad_reducida),
+                    int(fijada_manualmente), notas,
                 ),
                 "id_reserva",
             )
@@ -239,6 +340,7 @@ def asignar_reserva(
                     (id_res, m["id_mesa"]),
                 )
             conn.commit()
+        aviso_final = com_sel["texto_aviso"] if com_sel["requiere_aviso"] else (rest.get("aviso_reserva") or None)
         return {
             "ok": True,
             "id_reserva": id_res,
@@ -247,12 +349,12 @@ def asignar_reserva(
             "es_combo": True,
             "combo": combo_sel["nombre_combo"],
             "reubicaciones": [],
-            "aviso": com_sel["texto_aviso"] if com_sel["requiere_aviso"] else None,
+            "aviso": aviso_final or None,
         }
 
-    # FASE 4: Reubicacion dinamica en cascada (solo fuera de Lock-Time)
+    # FASE 4: Reubicacion dinamica en cascada
     if not en_lock_time:
-        todas_mesas = conn.execute(
+        todas_mesas = [dict(x) for x in conn.execute(
             """
             SELECT m.*, c.permite_remontes, c.nombre AS nombre_comedor
             FROM mesa m
@@ -261,7 +363,7 @@ def asignar_reserva(
             ORDER BY c.orden_prioridad ASC, m.capacidad_base ASC
             """,
             (id_restaurante,),
-        ).fetchall()
+        ).fetchall()]
 
         for com in comedores:
             ocupadas, total_sala_hora = _mesas_ocupadas_y_carga_sala(
@@ -280,19 +382,26 @@ def asignar_reserva(
             ).fetchall()
 
             for combo in combos:
-                mesas_combo = conn.execute(
+                c_dict = dict(combo)
+                if int(c_dict.get("capacidad_minima", 0)) > num_comensales:
+                    continue
+                mesas_combo = [dict(x) for x in conn.execute(
                     """
                     SELECT m.* FROM mesa m
                     JOIN combinacion_mesa cm ON m.id_mesa = cm.id_mesa
                     WHERE cm.id_combinacion = ?
                     """,
-                    (combo["id_combinacion"],),
-                ).fetchall()
+                    (c_dict["id_combinacion"],),
+                ).fetchall()]
                 if not mesas_combo:
                     continue
-                if necesita_carro and not any(m["admite_carro"] for m in mesas_combo):
+                if any(int(m.get("bloqueada_algoritmo", 0)) for m in mesas_combo):
                     continue
-                if necesita_trona and not any(m["admite_trona"] for m in mesas_combo):
+                if necesita_carro and not any(int(m["admite_carro"]) for m in mesas_combo):
+                    continue
+                if necesita_trona and not any(int(m["admite_trona"]) for m in mesas_combo):
+                    continue
+                if necesita_movilidad_reducida and not any(int(m.get("admite_movilidad_reducida", 1)) for m in mesas_combo):
                     continue
 
                 ids_combo = {m["id_mesa"] for m in mesas_combo}
@@ -306,10 +415,10 @@ def asignar_reserva(
                 bloqueantes = []
                 bloqueada_por_fija = False
                 for id_b in ids_bloqueantes:
-                    res_b = conn.execute(
+                    res_b = dict(conn.execute(
                         "SELECT * FROM reserva WHERE id_reserva = ?", (id_b,)
-                    ).fetchone()
-                    if res_b["fijada_manualmente"]:
+                    ).fetchone())
+                    if int(res_b["fijada_manualmente"]):
                         bloqueada_por_fija = True
                         break
                     bloqueantes.append(res_b)
@@ -325,13 +434,14 @@ def asignar_reserva(
                     for cand in todas_mesas:
                         if cand["id_mesa"] in mesas_reservadas_temp:
                             continue
-                        if res_b["necesita_carro"] and not cand["admite_carro"]:
+                        if not _mesa_es_valida_algoritmo(
+                            cand,
+                            int(res_b["num_comensales"]),
+                            bool(res_b["necesita_carro"]),
+                            bool(res_b["necesita_trona"]),
+                            bool(res_b.get("necesita_movilidad_reducida", 0)),
+                        ):
                             continue
-                        if res_b["necesita_trona"] and not cand["admite_trona"]:
-                            continue
-                        if cand["capacidad_maxima"] < res_b["num_comensales"]:
-                            continue
-
                         conflicto = False
                         for r_ex in reservas_dia:
                             if r_ex["id_mesa"] == cand["id_mesa"] and r_ex["id_reserva"] != res_b["id_reserva"]:
@@ -373,12 +483,14 @@ def asignar_reserva(
                             """
                             INSERT INTO reserva
                             (id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
-                             num_comensales, necesita_carro, necesita_trona, fijada_manualmente, notas)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             num_comensales, necesita_carro, necesita_trona, necesita_movilidad_reducida,
+                             fijada_manualmente, notas)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 id_restaurante, id_usuario, nombre_cliente, telefono_cliente, fecha, hora_inicio,
-                                num_comensales, int(necesita_carro), int(necesita_trona), int(fijada_manualmente), notas,
+                                num_comensales, int(necesita_carro), int(necesita_trona), int(necesita_movilidad_reducida),
+                                int(fijada_manualmente), notas,
                             ),
                             "id_reserva",
                         )
@@ -388,15 +500,16 @@ def asignar_reserva(
                                 (id_res, m["id_mesa"]),
                             )
                         conn.commit()
+                    aviso_final = com["texto_aviso"] if com["requiere_aviso"] else (rest.get("aviso_reserva") or None)
                     return {
                         "ok": True,
                         "id_reserva": id_res,
                         "comedor": com["nombre"],
                         "mesas": [m["codigo"] for m in mesas_combo],
                         "es_combo": True,
-                        "combo": combo["nombre_combo"],
+                        "combo": c_dict["nombre_combo"],
                         "reubicaciones": reubicaciones_log,
-                        "aviso": com["texto_aviso"] if com["requiere_aviso"] else None,
+                        "aviso": aviso_final or None,
                     }
 
     motivo = "No hay disponibilidad para esa hora y requisitos."
@@ -412,6 +525,7 @@ def consultar_disponibilidad(
     num_comensales: int,
     necesita_carro: bool = False,
     necesita_trona: bool = False,
+    necesita_movilidad_reducida: bool = False,
 ) -> List[Dict[str, Any]]:
     disponibles = []
     for hora in FRANJAS_ESTANDAR:
@@ -425,6 +539,7 @@ def consultar_disponibilidad(
             num_comensales=num_comensales,
             necesita_carro=necesita_carro,
             necesita_trona=necesita_trona,
+            necesita_movilidad_reducida=necesita_movilidad_reducida,
             simular=True,
         )
         if res["ok"]:

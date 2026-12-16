@@ -13,15 +13,25 @@ CREATE TABLE IF NOT EXISTS restaurante (
     id_restaurante INTEGER PRIMARY KEY AUTOINCREMENT,
     id_propietario INTEGER NOT NULL,
     nombre TEXT NOT NULL,
-    categoria TEXT NOT NULL DEFAULT 'Cocina Tradicional',
+    categoria TEXT NOT NULL DEFAULT '',
     direccion TEXT NOT NULL,
-    precio_estimado TEXT NOT NULL DEFAULT '€€ · 20-30 €/pers.',
+    precio_estimado TEXT NOT NULL DEFAULT '',
     anuncio_especial TEXT DEFAULT '',
-    color_portada TEXT DEFAULT '#7C2D12',
+    aviso_reserva TEXT DEFAULT '',
+    color_portada TEXT DEFAULT '#1E3A8A',
     max_comensales_cocina INTEGER NOT NULL DEFAULT 30,
     minutos_lock_time INTEGER NOT NULL DEFAULT 60,
     minutos_duracion_turno INTEGER NOT NULL DEFAULT 105,
     FOREIGN KEY (id_propietario) REFERENCES usuario(id_usuario) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS restaurante_media (
+    id_media INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_restaurante INTEGER NOT NULL,
+    tipo TEXT NOT NULL CHECK (tipo IN ('FOTO', 'CARTA')),
+    imagen_base64 TEXT NOT NULL,
+    orden INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (id_restaurante) REFERENCES restaurante(id_restaurante) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS resena (
@@ -29,6 +39,7 @@ CREATE TABLE IF NOT EXISTS resena (
     id_restaurante INTEGER NOT NULL,
     id_usuario INTEGER NOT NULL,
     puntuacion REAL NOT NULL CHECK (puntuacion >= 1.0 AND puntuacion <= 5.0),
+    rango_precio TEXT DEFAULT '',
     comentario TEXT NOT NULL,
     fecha TEXT NOT NULL,
     FOREIGN KEY (id_restaurante) REFERENCES restaurante(id_restaurante) ON DELETE CASCADE,
@@ -51,10 +62,13 @@ CREATE TABLE IF NOT EXISTS mesa (
     id_mesa INTEGER PRIMARY KEY AUTOINCREMENT,
     id_comedor INTEGER NOT NULL,
     codigo TEXT NOT NULL,
-    capacidad_base INTEGER NOT NULL,
-    capacidad_maxima INTEGER NOT NULL,
+    capacidad_minima INTEGER NOT NULL DEFAULT 0,
+    capacidad_base INTEGER NOT NULL DEFAULT 0,
+    capacidad_maxima INTEGER NOT NULL DEFAULT 0,
     admite_carro INTEGER NOT NULL DEFAULT 0,
     admite_trona INTEGER NOT NULL DEFAULT 1,
+    admite_movilidad_reducida INTEGER NOT NULL DEFAULT 1,
+    bloqueada_algoritmo INTEGER NOT NULL DEFAULT 0,
     pos_x REAL NOT NULL DEFAULT 0.5,
     pos_y REAL NOT NULL DEFAULT 0.5,
     FOREIGN KEY (id_comedor) REFERENCES comedor(id_comedor) ON DELETE CASCADE
@@ -64,6 +78,7 @@ CREATE TABLE IF NOT EXISTS combinacion (
     id_combinacion INTEGER PRIMARY KEY AUTOINCREMENT,
     id_comedor INTEGER NOT NULL,
     nombre_combo TEXT NOT NULL,
+    capacidad_minima INTEGER NOT NULL DEFAULT 2,
     capacidad_resultante INTEGER NOT NULL,
     orden_prioridad INTEGER NOT NULL DEFAULT 1,
     FOREIGN KEY (id_comedor) REFERENCES comedor(id_comedor) ON DELETE CASCADE
@@ -88,6 +103,7 @@ CREATE TABLE IF NOT EXISTS reserva (
     num_comensales INTEGER NOT NULL,
     necesita_carro INTEGER NOT NULL DEFAULT 0,
     necesita_trona INTEGER NOT NULL DEFAULT 0,
+    necesita_movilidad_reducida INTEGER NOT NULL DEFAULT 0,
     fijada_manualmente INTEGER NOT NULL DEFAULT 0,
     aforo_forzado INTEGER NOT NULL DEFAULT 0,
     notas TEXT DEFAULT '',

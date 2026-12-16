@@ -1,5 +1,5 @@
 -- =====================================================================
--- ESQUEMA POSTGRESQL PARA SUPABASE — GESTORMESAS (9 TABLAS + RLS)
+-- ESQUEMA POSTGRESQL v3 PARA SUPABASE — GESTORMESAS (10 TABLAS + RLS)
 -- =====================================================================
 
 CREATE TABLE IF NOT EXISTS usuario (
@@ -15,14 +15,23 @@ CREATE TABLE IF NOT EXISTS restaurante (
     id_restaurante SERIAL PRIMARY KEY,
     id_propietario INTEGER NOT NULL REFERENCES usuario(id_usuario) ON DELETE CASCADE,
     nombre TEXT NOT NULL,
-    categoria TEXT NOT NULL DEFAULT 'Cocina Tradicional',
+    categoria TEXT NOT NULL DEFAULT '',
     direccion TEXT NOT NULL,
-    precio_estimado TEXT NOT NULL DEFAULT '€€ · 20-30 €/pers.',
+    precio_estimado TEXT NOT NULL DEFAULT '',
     anuncio_especial TEXT DEFAULT '',
-    color_portada TEXT DEFAULT '#7C2D12',
+    aviso_reserva TEXT DEFAULT '',
+    color_portada TEXT DEFAULT '#1E3A8A',
     max_comensales_cocina INTEGER NOT NULL DEFAULT 30,
     minutos_lock_time INTEGER NOT NULL DEFAULT 60,
     minutos_duracion_turno INTEGER NOT NULL DEFAULT 105
+);
+
+CREATE TABLE IF NOT EXISTS restaurante_media (
+    id_media SERIAL PRIMARY KEY,
+    id_restaurante INTEGER NOT NULL REFERENCES restaurante(id_restaurante) ON DELETE CASCADE,
+    tipo TEXT NOT NULL CHECK (tipo IN ('FOTO', 'CARTA')),
+    imagen_base64 TEXT NOT NULL,
+    orden INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS resena (
@@ -30,6 +39,7 @@ CREATE TABLE IF NOT EXISTS resena (
     id_restaurante INTEGER NOT NULL REFERENCES restaurante(id_restaurante) ON DELETE CASCADE,
     id_usuario INTEGER NOT NULL REFERENCES usuario(id_usuario) ON DELETE CASCADE,
     puntuacion DOUBLE PRECISION NOT NULL CHECK (puntuacion >= 1.0 AND puntuacion <= 5.0),
+    rango_precio TEXT DEFAULT '',
     comentario TEXT NOT NULL,
     fecha TEXT NOT NULL
 );
@@ -49,10 +59,13 @@ CREATE TABLE IF NOT EXISTS mesa (
     id_mesa SERIAL PRIMARY KEY,
     id_comedor INTEGER NOT NULL REFERENCES comedor(id_comedor) ON DELETE CASCADE,
     codigo TEXT NOT NULL,
-    capacidad_base INTEGER NOT NULL,
-    capacidad_maxima INTEGER NOT NULL,
+    capacidad_minima INTEGER NOT NULL DEFAULT 0,
+    capacidad_base INTEGER NOT NULL DEFAULT 0,
+    capacidad_maxima INTEGER NOT NULL DEFAULT 0,
     admite_carro INTEGER NOT NULL DEFAULT 0,
     admite_trona INTEGER NOT NULL DEFAULT 1,
+    admite_movilidad_reducida INTEGER NOT NULL DEFAULT 1,
+    bloqueada_algoritmo INTEGER NOT NULL DEFAULT 0,
     pos_x DOUBLE PRECISION NOT NULL DEFAULT 0.5,
     pos_y DOUBLE PRECISION NOT NULL DEFAULT 0.5
 );
@@ -61,6 +74,7 @@ CREATE TABLE IF NOT EXISTS combinacion (
     id_combinacion SERIAL PRIMARY KEY,
     id_comedor INTEGER NOT NULL REFERENCES comedor(id_comedor) ON DELETE CASCADE,
     nombre_combo TEXT NOT NULL,
+    capacidad_minima INTEGER NOT NULL DEFAULT 2,
     capacidad_resultante INTEGER NOT NULL,
     orden_prioridad INTEGER NOT NULL DEFAULT 1
 );
@@ -82,6 +96,7 @@ CREATE TABLE IF NOT EXISTS reserva (
     num_comensales INTEGER NOT NULL,
     necesita_carro INTEGER NOT NULL DEFAULT 0,
     necesita_trona INTEGER NOT NULL DEFAULT 0,
+    necesita_movilidad_reducida INTEGER NOT NULL DEFAULT 0,
     fijada_manualmente INTEGER NOT NULL DEFAULT 0,
     aforo_forzado INTEGER NOT NULL DEFAULT 0,
     notas TEXT DEFAULT '',
@@ -94,16 +109,14 @@ CREATE TABLE IF NOT EXISTS reserva_mesa (
     PRIMARY KEY (id_reserva, id_mesa)
 );
 
--- Indices para acelerar consultas de disponibilidad y mapa
 CREATE INDEX IF NOT EXISTS idx_reserva_rest_fecha ON reserva(id_restaurante, fecha);
 CREATE INDEX IF NOT EXISTS idx_mesa_comedor ON mesa(id_comedor);
 CREATE INDEX IF NOT EXISTS idx_comedor_rest ON comedor(id_restaurante);
+CREATE INDEX IF NOT EXISTS idx_media_rest_tipo ON restaurante_media(id_restaurante, tipo);
 
--- SEGURIDAD SUPABASE: Activar Row Level Security (RLS) sin politicas publicas.
--- Bloquea cualquier acceso directo con la anon_key de Supabase; solo nuestro backend
--- autenticado con rol postgres puede leer/escribir las tablas.
 ALTER TABLE usuario ENABLE ROW LEVEL SECURITY;
 ALTER TABLE restaurante ENABLE ROW LEVEL SECURITY;
+ALTER TABLE restaurante_media ENABLE ROW LEVEL SECURITY;
 ALTER TABLE resena ENABLE ROW LEVEL SECURITY;
 ALTER TABLE comedor ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mesa ENABLE ROW LEVEL SECURITY;
