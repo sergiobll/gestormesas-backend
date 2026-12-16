@@ -30,7 +30,7 @@ RANGOS_PRECIO_VALIDOS = [
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    init_db()
+    init_db(seed=False)
     yield
 
 
